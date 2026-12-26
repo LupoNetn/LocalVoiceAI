@@ -598,5 +598,3 @@ Live database note: Neon also contains subscription and Voxy points data (`Subsc
 ## Related documents
 
 - Backend module plan: [`../README.md`](../README.md)
-- Legacy API documentation: [`../../docs/API.md`](../../docs/API.md)
-- Backend gaps: [`../../docs/BACKEND-GAPS.md`](../../docs/BACKEND-GAPS.md)

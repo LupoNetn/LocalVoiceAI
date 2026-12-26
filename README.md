@@ -7,7 +7,6 @@ Voxy is an always-online AI employee for businesses. Version 1 manages inventory
 ```text
 frontend/   Next.js frontend
 backend/    Golang backend
-docs/       Product and legacy documentation
 ```
 
 ## Frontend
@@ -25,7 +24,7 @@ cd backend
 go run ./cmd/api
 ```
 
-See [`backend/README.md`](backend/README.md) for the module-by-module backend plan.
+See [`backend/README.md`](backend/README.md) for the module-by-module backend plan and [`backend/api/README.md`](backend/api/README.md) for the API documentation.
 
 ## Status
 
