@@ -187,6 +187,11 @@ Example:
 | `GET` | `/api/v1/auth/me` | Bearer | Current authenticated business profile |
 | `POST` | `/api/v1/auth/forgot-password` | None | Start password reset |
 | `POST` | `/api/v1/auth/reset-password` | None | Complete password reset with OTP/token |
+| `POST` | `/api/v1/auth/verify-otp` | None | Verify OTP |
+| `POST` | `/api/v1/auth/change-password` | Bearer | Change password |
+| `POST` | `/api/v1/auth/logout` | Bearer | Logout/revoke session |
+| `GET` | `/api/auth/google` | None | Optional Google OAuth start |
+| `GET` | `/api/auth/google/callback` | None | Optional Google OAuth callback |
 
 Signup request:
 
@@ -565,6 +570,30 @@ TELEGRAM_WEBHOOK_SECRET=
 - Whether staff accounts/roles are required in V1 or owner-only first.
 - Which languages pass evaluation before being advertised.
 - Refund policy when a vendor cannot fulfil a paid order.
+
+## Legacy backend coverage
+
+The previous Next.js backend had 55 API route files. The endpoint tables above cover the core V1 contract. The remaining legacy routes are accounted for here so nothing is silently lost during implementation.
+
+| Legacy route | Go contract decision |
+| --- | --- |
+| `POST /api/assistant/chat` | Replace with conversation message flow plus agent tools; do not expose a separate unscoped assistant endpoint |
+| `POST /api/assistant/tts` | Voice phase; text-to-speech for agent replies |
+| `GET /api/auth/google` | Optional Google OAuth start |
+| `GET /api/auth/google/callback` | Optional Google OAuth callback |
+| `GET /api/notifications` | Covered by alerts/notifications module; expose as `GET /api/v1/business/alerts` for owners |
+| `POST /api/v1/auth/change-password` | Add to auth module |
+| `POST /api/v1/auth/logout` | Add to auth module; revoke/expire session or token where supported |
+| `POST /api/v1/auth/verify-otp` | Add to auth module for OTP verification |
+| `POST /api/v1/conversations/{id}/escalate` | Preferred escalate path; keep `/api/v1/conversations/escalate` only if frontend compatibility requires it |
+| `PATCH /api/v1/products/{id}/availability` | Add to catalog module for sold-out/availability toggle |
+| `POST /api/v1/voice/chat` | Voice phase |
+| `POST /api/v1/voice/sessions` | Voice phase; create voice session |
+| `GET /api/v1/voice/sessions/{id}` | Voice phase; get voice session |
+
+Additional former-backend areas that are internal modules rather than public endpoints are covered in [`../README.md`](../README.md): agent reasoning/tools/grounding, admin engine, anomaly detection, audit, credit guard, system health, sentiment/language detection, typing state, email, Cloudinary uploads, Supabase integration, and observability.
+
+Live database note: Neon also contains subscription and Voxy points data (`SubscriptionPayment`, `VoxyPointTransaction`, business subscription fields, and extra payment fields). Billing implementation must account for those tables before replacing the old backend in production.
 
 ## Related documents
 
