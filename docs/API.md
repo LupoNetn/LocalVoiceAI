@@ -1,132 +1,219 @@
-# VOXY V2 — COMPLETE BACKEND API DOCUMENTATION & DEVELOPER GUIDE
+# Voxy API Documentation
 
-Welcome to the official API documentation for the **Voxy V2 Backend API**.
+This is the API contract for the Voxy Golang backend.
 
-This document is designed for frontend developers building the Voxy web app, customer web chat, mobile interfaces, and business owner dashboards.
+The Next.js frontend in `frontend/` must consume this contract only. It must not import backend internals or query the database directly.
 
----
+## Status
 
-## 1. GLOBAL API CONVENTIONS
+This document describes the target V1 contract to implement in Go, based on the previous Next.js backend, the current frontend API clients, and the Voxy V1 direction: an always-online AI employee that manages inventory/availability, tends to orders, and collects payment.
 
-### Base URL
+Implementation status today:
+
+| Area | Status |
+| --- | --- |
+| `GET /health` | Implemented in the Go setup |
+| Auth, businesses, catalog, customers, conversations, orders, payments, wallet, receipts, operations | Contract defined here, implementation pending |
+| WhatsApp, Telegram, web chat channels | Contract defined here, implementation pending |
+| Voice calls | Later phase, not V1 |
+
+Do not treat an endpoint below as live until its module is implemented and tested.
+
+## Base URL
+
+Local development:
+
+```text
+http://localhost:8080
+```
+
+Versioned API base:
+
 ```text
 /api/v1
 ```
 
-### Authentication Header
-Most business and owner endpoints require a JWT Bearer Token returned from `/api/v1/auth/login` or `/api/v1/auth/signup`.
+Frontend environment:
 
-```http
-Authorization: Bearer <YOUR_JWT_ACCESS_TOKEN>
-Content-Type: application/json
+```env
+NEXT_PUBLIC_API_URL=http://localhost:8080/api/v1
 ```
 
-### Currency & Minor Units Rule (CRITICAL)
-> [!IMPORTANT]
-> **All financial amounts in Voxy V2 are stored and transferred as integer minor units (Kobo for NGN).**
-> - **1 NGN = 100 Kobo**
-> - **₦1,000.00** must be sent as `100000` (Kobo)
-> - **₦50,000.00** must be sent as `5000000` (Kobo)
-> **NEVER send floating-point numbers (e.g. `50000.50`) for prices or payments.**
+## Global conventions
 
----
+### Content type
 
-### Standard Response Format
+Requests and responses use JSON unless an endpoint says otherwise.
 
-#### Success Response (`HTTP 200 / 201`)
+```http
+Content-Type: application/json
+Accept: application/json
+```
+
+### Authentication
+
+Business-owner endpoints require a bearer token returned by signup or login.
+
+```http
+Authorization: Bearer <token>
+```
+
+Public customer endpoints must never expose private business fields such as password hashes, owner email, internal AI configuration, wallet balances, or audit data.
+
+### Money
+
+All money amounts are integer minor units.
+
+- Currency: `NGN`
+- Minor unit: kobo
+- `100` kobo = ₦1
+- ₦1,000 must be sent as `100000`
+- Never send floating-point money values
+
+Field names should make the unit explicit, for example `priceKobo`, `amountKobo`, `totalKobo`, `deliveryFeeKobo`.
+
+### IDs and timestamps
+
+- IDs are UUID strings.
+- Timestamps are ISO 8601 UTC strings.
+- Slugs are lowercase, URL-safe, and unique per business.
+
+### Standard response format
+
+Success:
+
 ```json
 {
-  "data": { ... },
+  "data": {},
   "error": null
 }
 ```
 
-#### Error Response (`HTTP 400 / 401 / 403 / 404 / 500`)
+Error:
+
 ```json
 {
   "data": null,
   "error": {
-    "code": "ERROR_CODE",
+    "code": "VALIDATION_ERROR",
     "message": "Human readable error description",
-    "details": { ... }
+    "details": {}
   }
 }
 ```
 
----
+### Common error codes
 
-## 2. ENVIRONMENT VARIABLES
+| HTTP | Code | Meaning |
+| --- | --- | --- |
+| 400 | `VALIDATION_ERROR` | Invalid request body or query |
+| 401 | `UNAUTHORIZED` | Missing or invalid token |
+| 403 | `FORBIDDEN` | Authenticated but not allowed for this business/resource |
+| 404 | `NOT_FOUND` | Resource does not exist or is not visible to caller |
+| 409 | `CONFLICT` | Duplicate slug, invalid state transition, or idempotency conflict |
+| 422 | `UNPROCESSABLE_ENTITY` | Valid shape, invalid business rule |
+| 429 | `RATE_LIMITED` | Too many requests |
+| 500 | `INTERNAL_ERROR` | Unexpected server error |
 
-Add these required environment variables to your backend `.env` file:
+### Pagination
 
-```env
-# Database
-DATABASE_URL
-# Authentication
-JWT_SECRET
-
-# Paystack Integration
-PAYSTACK_SECRET_KEY
-PAYSTACK_BASE_URL
-
-# Frontend App URL
-NEXT_PUBLIC_APP_URL
-```
-
----
-
-## 3. PAYSTACK WEBHOOK & CALLBACK URLS
-
-> [!IMPORTANT]
-> Configure these exact URLs in your **Paystack Dashboard Settings**:
+List endpoints accept:
 
 ```text
-PAYSTACK WEBHOOK ROUTE:
-/api/v1/payments/webhook
-
-PAYSTACK CALLBACK ROUTE:
-/api/v1/payments/callback
-
-EXACT WEBHOOK URL (Set in Paystack Dashboard):
-https://<YOUR-DEPLOYED-DOMAIN>/api/v1/payments/webhook
-
-EXACT CALLBACK URL (Set in Paystack Dashboard):
-https://<YOUR-DEPLOYED-DOMAIN>/api/v1/payments/callback
+?page=1&limit=20
 ```
 
-- **HMAC Signature Validation**: Handled automatically using `x-paystack-signature` header and `PAYSTACK_SECRET_KEY`.
-- **Idempotency**: Webhooks are safe against duplicate delivery. Duplicate events return `HTTP 200 OK` without duplicating ledger credits, receipts, or balance updates.
+Recommended list response:
 
----
-
-## 4. MODULE-BY-MODULE API REFERENCE
-
----
-
-### 🔑 MODULE 1: AUTHENTICATION (`/api/v1/auth`)
-
-#### 1. Business Signup
-- **Method**: `POST`
-- **Path**: `/api/v1/auth/signup`
-- **Auth**: None (Public)
-- **Request Body**:
 ```json
 {
-  "email": "owner@voxygadgets.com",
+  "data": {
+    "items": [],
+    "page": 1,
+    "limit": 20,
+    "total": 0
+  },
+  "error": null
+}
+```
+
+### Idempotency
+
+Money and order creation endpoints must support idempotency.
+
+Clients should send:
+
+```http
+Idempotency-Key: <unique-client-generated-key>
+```
+
+Required for:
+
+- `POST /api/v1/orders`
+- `POST /api/v1/payments/initialize`
+- `POST /api/v1/business/withdrawals`
+
+Webhook handlers must also be idempotent. Duplicate Paystack, WhatsApp, or Telegram deliveries must not duplicate orders, payments, ledger credits, receipts, or customer messages.
+
+### Tenant isolation
+
+Every business-owned resource belongs to exactly one business. The backend must derive the business from the authenticated token or verified channel identity. It must never trust a client-supplied `businessId` alone for owner endpoints.
+
+## Health
+
+| Method | Path | Auth | Purpose |
+| --- | --- | --- | --- |
+| `GET` | `/health` | None | Process health check for local/dev and deployment probes |
+| `GET` | `/api/v1/health` | None | Versioned health check |
+
+Example:
+
+```json
+{
+  "data": {
+    "status": "ok",
+    "service": "voxy-backend"
+  },
+  "error": null
+}
+```
+
+## Auth
+
+| Method | Path | Auth | Purpose |
+| --- | --- | --- | --- |
+| `POST` | `/api/v1/auth/signup` | None | Create business owner account and business |
+| `POST` | `/api/v1/auth/login` | None | Login and receive bearer token |
+| `GET` | `/api/v1/auth/me` | Bearer | Current authenticated business profile |
+| `POST` | `/api/v1/auth/forgot-password` | None | Start password reset |
+| `POST` | `/api/v1/auth/reset-password` | None | Complete password reset with OTP/token |
+| `POST` | `/api/v1/auth/verify-otp` | None | Verify OTP |
+| `POST` | `/api/v1/auth/change-password` | Bearer | Change password |
+| `POST` | `/api/v1/auth/logout` | Bearer | Logout/revoke session |
+| `GET` | `/api/auth/google` | None | Optional Google OAuth start |
+| `GET` | `/api/auth/google/callback` | None | Optional Google OAuth callback |
+
+Signup request:
+
+```json
+{
+  "email": "owner@example.com",
   "password": "SecurePassword123!",
   "name": "Voxy Gadgets Lagos",
   "slug": "voxy-gadgets-lagos"
 }
 ```
-- **Response** (`201 Created`):
+
+Signup/login response:
+
 ```json
 {
   "data": {
-    "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6...",
+    "token": "<jwt>",
     "business": {
       "id": "b16a1d3d-b841-4cea-a183-259f111a3d27",
       "name": "Voxy Gadgets Lagos",
-      "email": "owner@voxygadgets.com",
+      "email": "owner@example.com",
       "slug": "voxy-gadgets-lagos"
     }
   },
@@ -134,755 +221,380 @@ https://<YOUR-DEPLOYED-DOMAIN>/api/v1/payments/callback
 }
 ```
 
-#### 2. Business Login
-- **Method**: `POST`
-- **Path**: `/api/v1/auth/login`
-- **Auth**: None (Public)
-- **Request Body**:
+Rules:
+
+- Passwords are hashed server-side and never returned.
+- Login errors must not reveal whether an email exists.
+- Password reset tokens/OTPs expire and are single-use.
+
+## Businesses
+
+| Method | Path | Auth | Purpose |
+| --- | --- | --- | --- |
+| `GET` | `/api/v1/businesses/{id}` | Bearer owner | Owner view of business profile and AI configuration |
+| `GET` | `/api/v1/businesses/by-slug/{slug}` | None | Public storefront profile |
+| `PATCH` | `/api/v1/businesses/{id}` | Bearer owner | Update profile, hours, policies, delivery info, AI configuration |
+| `POST` | `/api/v1/businesses/{id}/pause-orders` | Bearer owner | Pause new orders |
+| `POST` | `/api/v1/businesses/{id}/resume-orders` | Bearer owner | Resume new orders |
+
+Business fields include:
+
+- `id`, `name`, `slug`, `email`, `logoUrl`, `description`, `category`
+- `contactPhone`, `address`, `socialLinks`
+- `hours`, `policies`, `deliveryInfo`, `supportedLanguages`
+- `isVerified`, `isAcceptingOrders`
+- `aiConfig`: employee name, persona, tone, greeting, fallback message, permitted actions, escalation triggers, rules
+- `createdAt`, `updatedAt`
+
+Public storefront responses must strip private fields.
+
+## Catalog and inventory
+
+| Method | Path | Auth | Purpose |
+| --- | --- | --- | --- |
+| `GET` | `/api/v1/businesses/{businessId}/products` | Bearer owner | List products for dashboard |
+| `GET` | `/api/v1/products?businessId={id}&isAvailable=true` | Public/owner | List products, optionally available only |
+| `POST` | `/api/v1/products` | Bearer owner | Create product |
+| `GET` | `/api/v1/products/{id}` | Public/owner | Get product details |
+| `PATCH` | `/api/v1/products/{id}` | Bearer owner | Update product, price, availability, stock |
+| `DELETE` | `/api/v1/products/{id}` | Bearer owner | Delete or archive product |
+| `POST` | `/api/v1/upload` | Bearer owner | Upload product/business image |
+
+Product fields:
+
 ```json
 {
-  "email": "owner@voxygadgets.com",
-  "password": "SecurePassword123!"
-}
-```
-- **Response** (`200 OK`):
-```json
-{
-  "data": {
-    "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6...",
-    "business": {
-      "id": "b16a1d3d-b841-4cea-a183-259f111a3d27",
-      "name": "Voxy Gadgets Lagos",
-      "email": "owner@voxygadgets.com",
-      "slug": "voxy-gadgets-lagos"
-    }
-  },
-  "error": null
-}
-```
-
-#### 3. Get Authenticated User Profile
-- **Method**: `GET`
-- **Path**: `/api/v1/auth/me`
-- **Auth**: Bearer Token
-- **Response** (`200 OK`):
-```json
-{
-  "data": {
-    "id": "b16a1d3d-b841-4cea-a183-259f111a3d27",
-    "email": "owner@voxygadgets.com",
-    "name": "Voxy Gadgets Lagos",
-    "slug": "voxy-gadgets-lagos"
-  },
-  "error": null
-}
-```
-
----
-
-### 🏪 MODULE 2: BUSINESS PROFILE & AI CONFIGURATION (`/api/v1/businesses`)
-
-#### 1. Get Business by ID (Owner View)
-- **Method**: `GET`
-- **Path**: `/api/v1/businesses/[id]`
-- **Auth**: Bearer Token (`Business Owner`)
-- **Response** (`200 OK`):
-```json
-{
-  "data": {
-    "id": "b16a1d3d-b841-4cea-a183-259f111a3d27",
-    "name": "Voxy Gadgets Lagos",
-    "slug": "voxy-gadgets-lagos",
-    "email": "owner@voxygadgets.com",
-    "logoUrl": "https://example.com/logo.png",
-    "description": "Premium electronics store in Lagos",
-    "category": "Electronics & Gadgets",
-    "contactPhone": "+2348012345678",
-    "address": {
-      "street": "14 Admiralty Way",
-      "city": "Lekki",
-      "state": "Lagos",
-      "country": "Nigeria",
-      "postalCode": "105102"
-    },
-    "socialLinks": {
-      "whatsapp": "+2348012345678",
-      "instagram": "@voxygadgets",
-      "twitter": "@voxygadgets",
-      "website": "https://voxygadgets.com"
-    },
-    "hours": {
-      "mon": { "open": "08:00", "close": "18:00", "closed": false },
-      "tue": { "open": "08:00", "close": "18:00", "closed": false },
-      "wed": { "open": "08:00", "close": "18:00", "closed": false },
-      "thu": { "open": "08:00", "close": "18:00", "closed": false },
-      "fri": { "open": "08:00", "close": "18:00", "closed": false },
-      "sat": { "open": "09:00", "close": "17:00", "closed": false },
-      "sun": { "open": "10:00", "close": "16:00", "closed": true }
-    },
-    "policies": "7-day return policy for sealed units.",
-    "deliveryInfo": "Same day dispatch across Lagos (₦2,500).",
-    "supportedLanguages": ["en", "pcm", "yo"],
-    "isVerified": true,
-    "aiConfig": {
-      "employeeName": "Voxy",
-      "persona": "friendly sales assistant",
-      "tone": "friendly",
-      "greeting": "Hi! Welcome to Voxy Gadgets Lagos. How can I help you today?",
-      "fallbackMessage": "Let me connect you with our team right away.",
-      "permittedActions": ["browse_menu", "place_order", "customer_support"],
-      "escalationTriggers": ["speak to human", "refund", "complaint"],
-      "rules": ["Never offer discounts without owner approval."]
-    },
-    "createdAt": "2026-09-01T00:00:00.000Z",
-    "updatedAt": "2026-09-04T10:00:00.000Z"
-  },
-  "error": null
-}
-```
-
-#### 2. Get Business by Slug (Public Customer Storefront)
-- **Method**: `GET`
-- **Path**: `/api/v1/businesses/by-slug/[slug]`
-- **Auth**: None (Public)
-- **Security**: Private fields (`aiConfig`, `passwordHash`, `email`) are strictly stripped from response.
-- **Response** (`200 OK`): Public profile containing `id`, `name`, `slug`, `logoUrl`, `description`, `category`, `contactPhone`, `address`, `socialLinks`, `hours`, `policies`, `deliveryInfo`, `supportedLanguages`.
-
-#### 3. Update Business Profile & AI Configuration
-- **Method**: `PATCH`
-- **Path**: `/api/v1/businesses/[id]`
-- **Auth**: Bearer Token (`Business Owner`)
-- **Request Body**:
-```json
-{
-  "name": "Voxy Premium Gadgets",
-  "slug": "voxy-gadgets-lagos",
-  "description": "Top quality smartphones and accessories in Lagos",
-  "category": "Electronics & Gadgets",
-  "contactPhone": "+2348012345678",
-  "address": {
-    "street": "14 Admiralty Way",
-    "city": "Lekki",
-    "state": "Lagos",
-    "country": "Nigeria"
-  },
-  "socialLinks": {
-    "whatsapp": "+2348012345678",
-    "instagram": "@voxygadgets"
-  },
-  "hours": {
-    "mon": { "open": "08:00", "close": "18:00", "closed": false }
-  },
-  "policies": "7-day return policy for unopened products.",
-  "deliveryInfo": "Same-day delivery in Lagos (₦2,500).",
-  "supportedLanguages": ["en", "pcm"],
-  "aiConfig": {
-    "employeeName": "Voxy",
-    "persona": "friendly sales assistant",
-    "tone": "friendly",
-    "greeting": "Welcome to Voxy Premium Gadgets! What can I get for you?",
-    "fallbackMessage": "Let me transfer you to a store manager.",
-    "permittedActions": ["browse_menu", "place_order"],
-    "escalationTriggers": ["human", "manager", "complaint"],
-    "rules": ["Prices are fixed."]
-  }
-}
-```
-- **Response** (`200 OK`): Full updated owner profile.
-
----
-
-### 📦 MODULE 3: PRODUCTS (`/api/v1/products`)
-
-#### 1. List Business Products
-- **Method**: `GET`
-- **Path**: `/api/v1/products?businessId=uuid-string&isAvailable=true`
-- **Auth**: None / Bearer Token
-
-#### 2. Create Product
-- **Method**: `POST`
-- **Path**: `/api/v1/products`
-- **Auth**: Bearer Token (`Business Owner`)
-- **Request Body**:
-```json
-{
-  "businessId": "b16a1d3d-b841-4cea-a183-259f111a3d27",
-  "name": "Wireless Noise-Canceling Headphones",
-  "description": "High fidelity audio with 30-hour battery life",
-  "priceKobo": 5000000,
-  "discountKobo": 500000,
-  "currency": "NGN",
-  "imageUrl": "https://example.com/images/headphones.jpg",
+  "id": "uuid",
+  "businessId": "uuid",
+  "name": "Jollof Rice",
+  "description": "Smoky party jollof",
+  "priceKobo": 250000,
+  "imageUrl": "https://example.com/jollof.jpg",
+  "category": "Food",
   "isAvailable": true,
-  "stockQuantity": 15,
-  "tags": ["audio", "headphones", "bluetooth"]
+  "stockQuantity": 20,
+  "lowStockThreshold": 5,
+  "createdAt": "2026-12-26T00:00:00Z",
+  "updatedAt": "2026-12-26T00:00:00Z"
 }
 ```
 
-#### 3. Update Product
-- **Method**: `PATCH`
-- **Path**: `/api/v1/products/[id]`
-- **Auth**: Bearer Token (`Business Owner`)
+Inventory rules:
 
-#### 4. Delete Product
-- **Method**: `DELETE`
-- **Path**: `/api/v1/products/[id]`
-- **Auth**: Bearer Token (`Business Owner`)
+- `isAvailable=false` means sold out/unavailable even if stock quantity exists.
+- `stockQuantity` may be `null` for businesses that only use sold-out toggles.
+- The agent must check current availability before confirming an order.
+- Order creation must reserve or decrement stock according to the final inventory policy; it must not oversell silently.
 
----
+## Customers
 
-### 👤 MODULE 4: CUSTOMERS (`/api/v1/customers`)
+| Method | Path | Auth | Purpose |
+| --- | --- | --- | --- |
+| `POST` | `/api/v1/customers` | Public/owner | Create or identify customer for a business |
+| `GET` | `/api/v1/customers?page=1&limit=20` | Bearer owner | List customers |
+| `GET` | `/api/v1/businesses/{businessId}/customers` | Bearer owner | List customers for business |
+| `GET` | `/api/v1/customers/{customerId}` | Bearer owner | Customer details |
+| `GET` | `/api/v1/customers/{customerId}/conversations` | Bearer owner | Customer conversation history |
 
-#### 1. Create / Register Customer
-- **Method**: `POST`
-- **Path**: `/api/v1/customers`
-- **Auth**: Bearer Token
-- **Request Body**:
+Customer identity should be scoped per business and channel. The same phone number may be a customer of multiple businesses without leaking data between them.
+
+## Conversations and chat
+
+| Method | Path | Auth | Purpose |
+| --- | --- | --- | --- |
+| `POST` | `/api/v1/conversations` | Public | Start customer conversation with a business |
+| `GET` | `/api/v1/conversations` | Bearer owner | List conversations |
+| `GET` | `/api/v1/businesses/{businessId}/conversations` | Bearer owner | Business inbox |
+| `GET` | `/api/v1/conversations/{conversationId}` | Bearer owner/public token | Conversation details and messages |
+| `POST` | `/api/v1/conversations/{conversationId}/messages` | Public/owner | Send customer or staff message |
+| `POST` | `/api/v1/conversations/{conversationId}/typing` | Public/owner | Typing indicator state |
+| `POST` | `/api/v1/conversations/{conversationId}/report` | Public/owner | Report conversation issue |
+| `POST` | `/api/v1/conversations/escalate` | Public/system | Escalate to human handoff |
+
+Message rules:
+
+- Store sender type explicitly: `customer`, `agent`, `staff`, or `system`.
+- The agent must only use approved catalog, prices, policies, hours, and delivery information.
+- When unsure, the agent must ask a clarifying question or escalate.
+- Human handoff must create an alert and mark the conversation for owner attention.
+
+## Orders
+
+| Method | Path | Auth | Purpose |
+| --- | --- | --- | --- |
+| `POST` | `/api/v1/orders` | Public/owner | Create order from confirmed cart |
+| `GET` | `/api/v1/orders` | Bearer owner | List orders |
+| `GET` | `/api/v1/businesses/{businessId}/orders` | Bearer owner | Business orders |
+| `GET` | `/api/v1/orders/{id}` | Bearer owner/public token | Order details |
+| `PATCH` | `/api/v1/orders/{id}` | Bearer owner | Update order details before fulfilment |
+| `PATCH` | `/api/v1/orders/{id}/status` | Bearer owner | Transition order status |
+| `DELETE` | `/api/v1/orders/{id}` | Bearer owner | Cancel/delete draft order where allowed |
+
+Create order request:
+
 ```json
 {
-  "businessId": "b16a1d3d-b841-4cea-a183-259f111a3d27",
-  "name": "Tunde Afolabi",
-  "phone": "+2348012345678",
-  "email": "tunde@example.com",
-  "channel": "web_chat"
-}
-```
-
-#### 2. List Business Customers
-- **Method**: `GET`
-- **Path**: `/api/v1/customers?page=1&limit=20`
-- **Auth**: Bearer Token (`Business Owner`)
-
----
-
-### 💬 MODULE 5: CONVERSATIONS & CHAT (`/api/v1/conversations`)
-
-#### 1. Create Conversation
-- **Method**: `POST`
-- **Path**: `/api/v1/conversations`
-- **Auth**: Bearer Token / Customer Context
-
-#### 2. Send Message to Conversation
-- **Method**: `POST`
-- **Path**: `/api/v1/conversations/[id]/messages`
-- **Request Body**:
-```json
-{
-  "sender": "customer",
-  "text": "How much is the iPhone 15 Pro?"
-}
-```
-
-#### 3. Escalate Conversation to Business Owner (Handoff)
-- **Method**: `POST`
-- **Path**: `/api/v1/conversations/escalate` OR `/api/v1/conversations/[id]/escalate`
-- **Auth**: None / Agent Context / Customer Context
-- **Description**: Called by the AI engine or chat widget when the AI does not know what to do next, or when a customer requests human assistance. Automatically transitions conversation status to `handed_off`, creates an operational `Alert` for the dashboard, logs an `AgentActivity` record, and dispatches an Email Alert to the business owner.
-- **Request Body**:
-```json
-{
-  "conversationId": "640bd351-cd67-4b22-925c-97e6abbb870e",
-  "reason": "Customer requested to speak with a store manager.",
-  "lastMessage": "Can I talk to a real person please?",
-  "urgency": "urgent"
-}
-```
-- **Response** (`200 OK`):
-```json
-{
-  "data": {
-    "conversation": {
-      "id": "640bd351-cd67-4b22-925c-97e6abbb870e",
-      "status": "handed_off"
-    },
-    "escalatedAt": "2026-09-05T00:00:00.000Z",
-    "alertId": "alert_uuid_123",
-    "emailSent": true,
-    "message": "Escalation recorded successfully. Business owner notified via dashboard alerts and email."
-  },
-  "error": null
-}
-```
-
-- **🔔 How the Business Owner is Notified**:
-  When the escalation API is called, **4 notification channels** are triggered simultaneously:
-  1. **Dashboard & Header Notifications**: Creates a real-time `Alert` record in the database. The business owner sees an urgent notification badge in their dashboard header (`NotificationsPopover`) and alerts list (`GET /api/v1/business/alerts`).
-  2. **Business Inbox Status Update**: Updates the conversation status from `active` -> `handed_off`. The conversation immediately appears in the Handed Off / Escalated tab in the owner's inbox (`/business/inbox` or `GET /api/v1/businesses/[id]/conversations?status=handed_off`).
-  3. **Agent Activity Log**: Creates an `AgentActivity` log (`action: 'CUSTOMER_ESCALATION'`). Appears on the owner's AI dashboard history (`GET /api/v1/business/agent-activity`).
-  4. **Email Notification**: Dispatches a formatted HTML alert email directly to the business owner's email address (`business.email`).
-
-- **📧 Email Configuration & Fallback**:
-  The mailer helper (`src/lib/mailer.js`) uses `nodemailer` and requires standard SMTP settings in `.env`:
-  ```env
-  # Email Configuration (SMTP / Gmail / SendGrid / Mailgun / AWS SES)
-  EMAIL_HOST=smtp.gmail.com
-  EMAIL_PORT=587
-  EMAIL_USER=support@voxy.com
-  EMAIL_PASS=your_smtp_app_password
-  ```
-
----
-
-
-
-### 🛒 MODULE 6: ORDERS (`/api/v1/orders`)
-
-#### 1. Create Order (Server-Side Price Calculation)
-- **Method**: `POST`
-- **Path**: `/api/v1/orders`
-- **Auth**: Bearer Token (`Business Owner` or Agent Context)
-- **Idempotent**: Returns existing order if `idempotencyKey` already used.
-- **Request Body**:
-```json
-{
-  "businessId": "b16a1d3d-b841-4cea-a183-259f111a3d27",
-  "customerId": "640bd351-cd67-4b22-925c-97e6abbb870e",
-  "conversationId": "optional-conversation-id",
-  "idempotencyKey": "ord_key_987654321",
-  "currency": "NGN",
+  "businessId": "uuid",
+  "customerId": "uuid",
+  "conversationId": "uuid",
   "items": [
     {
-      "productId": "589334fa-bf9b-4f7e-857f-7091ed7ba579",
+      "productId": "uuid",
       "quantity": 2
     }
-  ]
-}
-```
-- **Response** (`201 Created`):
-```json
-{
-  "data": {
-    "id": "630896e6-3878-41ad-b0c2-f2020cf05e0a",
-    "businessId": "b16a1d3d-b841-4cea-a183-259f111a3d27",
-    "customerId": "640bd351-cd67-4b22-925c-97e6abbb870e",
-    "status": "draft",
-    "totalKobo": 9000000,
-    "currency": "NGN",
-    "idempotencyKey": "ord_key_987654321",
-    "items": [
-      {
-        "id": "item-uuid",
-        "productId": "589334fa-bf9b-4f7e-857f-7091ed7ba579",
-        "quantity": 2,
-        "unitPriceKobo": 4500000
-      }
-    ]
+  ],
+  "delivery": {
+    "type": "delivery",
+    "address": "14 Admiralty Way, Lekki, Lagos",
+    "phone": "+2348012345678"
   },
-  "error": null
+  "notes": "Less spicy"
 }
 ```
 
-#### 2. Get Order by ID
-- **Method**: `GET`
-- **Path**: `/api/v1/orders/[id]`
-- **Auth**: Business owner OR matching customer (`?customerId=uuid`)
+Rules:
 
-#### 3. Update Draft Order Items
-- **Method**: `PATCH`
-- **Path**: `/api/v1/orders/[id]`
-- **Auth**: Bearer Token (`Business Owner`)
-- **Note**: Only allowed when order status is `'draft'`. Re-calculates totalKobo from current product prices.
+- The server computes item prices, subtotal, delivery fee, and total. Client-sent totals are ignored or rejected.
+- The server re-checks availability and stock at order creation.
+- Customer confirmation is required before payment is requested.
+- Order creation must be idempotent.
 
-#### 4. Update Order Status
-- **Method**: `PATCH`
-- **Path**: `/api/v1/orders/[id]/status`
-- **Auth**: Bearer Token (`Business Owner`)
-- **Allowed Transitions**: `draft` -> `confirmed` | `paid` | `cancelled`, `confirmed` -> `paid` | `cancelled`.
-
-#### 5. Cancel Order
-- **Method**: `DELETE`
-- **Path**: `/api/v1/orders/[id]`
-- **Auth**: Bearer Token (`Business Owner`)
-
----
-
-### 💳 MODULE 7: PAYMENTS & PAYSTACK CHECKOUT (`/api/v1/payments`)
-
-#### 1. Initialize Payment Checkout
-- **Method**: `POST`
-- **Path**: `/api/v1/payments/initialize`
-- **Auth**: Bearer Token
-- **Request Body**:
-```json
-{
-  "orderId": "630896e6-3878-41ad-b0c2-f2020cf05e0a",
-  "businessId": "b16a1d3d-b841-4cea-a183-259f111a3d27",
-  "customerEmail": "customer@example.com",
-  "callbackUrl": "https://your-frontend.com/payment-complete"
-}
-```
-- **Response** (`201 Created`):
-```json
-{
-  "data": {
-    "payment": {
-      "id": "pay_uuid_123",
-      "businessId": "b16a1d3d-b841-4cea-a183-259f111a3d27",
-      "orderId": "630896e6-3878-41ad-b0c2-f2020cf05e0a",
-      "reference": "PAY_67a8600ae3c5ccddb9eea62e",
-      "amountKobo": 9000000,
-      "currency": "NGN",
-      "status": "PENDING"
-    },
-    "authorizationUrl": "https://checkout.paystack.com/5vo2pe3c3qxlocb",
-    "accessCode": "5vo2pe3c3qxlocb",
-    "reference": "PAY_67a8600ae3c5ccddb9eea62e"
-  },
-  "error": null
-}
-```
-
-#### 2. Server-Side Verify Payment Status
-- **Method**: `GET`
-- **Path**: `/api/v1/payments/verify/[reference]`
-- **Auth**: Optional / Bearer
-- **Behavior**: Calls Paystack REST API, verifies amount/currency, updates Payment -> `SUCCESS`, Order -> `paid`, credits Business Ledger, creates Receipt, logs Audit & Alert.
-- **Response** (`200 OK`):
-```json
-{
-  "data": {
-    "payment": {
-      "id": "pay_uuid_123",
-      "reference": "PAY_67a8600ae3c5ccddb9eea62e",
-      "amountKobo": 9000000,
-      "status": "SUCCESS",
-      "paidAt": "2026-09-04T06:00:00.000Z"
-    },
-    "receipt": {
-      "receiptNumber": "REC-20260904-09AD7690",
-      "amountKobo": 9000000
-    },
-    "alreadyProcessed": false
-  },
-  "error": null
-}
-```
-
-#### 3. Paystack Webhook Listener
-- **Method**: `POST`
-- **Path**: `/api/v1/payments/webhook`
-- **Auth**: HMAC Signature Header (`x-paystack-signature`)
-
-#### 4. Browser Redirect Callback Handler
-- **Method**: `GET`
-- **Path**: `/api/v1/payments/callback?trxref=PAY_67a8600ae3c5ccddb9eea62e&reference=PAY_67a8600ae3c5ccddb9eea62e`
-
-#### 5. List Business Payments
-- **Method**: `GET`
-- **Path**: `/api/v1/payments?status=SUCCESS&page=1&limit=20`
-- **Auth**: Bearer Token (`Business Owner`)
-
-#### 6. Get Payment Details by ID
-- **Method**: `GET`
-- **Path**: `/api/v1/payments/[id]`
-- **Auth**: Bearer Token (`Business Owner`)
-
----
-
-### 🏦 MODULE 8: BUSINESS WALLET, LEDGER & WITHDRAWALS (`/api/v1/business`)
-
-#### 1. Get Business Balance Overview
-- **Method**: `GET`
-- **Path**: `/api/v1/business/balance`
-- **Auth**: Bearer Token (`Business Owner`)
-- **Response** (`200 OK`):
-```json
-{
-  "data": {
-    "walletId": "wallet_uuid_123",
-    "businessId": "b16a1d3d-b841-4cea-a183-259f111a3d27",
-    "currency": "NGN",
-    "availableBalanceKobo": 4000000,
-    "pendingBalanceKobo": 0,
-    "totalReceivedKobo": 9000000,
-    "totalWithdrawnKobo": 5000000,
-    "formattedAvailableBalance": "NGN 40,000.00",
-    "formattedTotalReceived": "NGN 90,000.00",
-    "formattedTotalWithdrawn": "NGN 50,000.00"
-  },
-  "error": null
-}
-```
-
-#### 2. Get Business Ledger History
-- **Method**: `GET`
-- **Path**: `/api/v1/business/ledger?type=CREDIT&page=1&limit=20`
-- **Auth**: Bearer Token (`Business Owner`)
-- **Response** (`200 OK`):
-```json
-{
-  "data": {
-    "transactions": [
-      {
-        "id": "ledger_uuid_1",
-        "type": "CREDIT",
-        "source": "PAYMENT",
-        "amountKobo": 9000000,
-        "currency": "NGN",
-        "reference": "LEDGER_CREDIT_pay_uuid_123",
-        "createdAt": "2026-09-04T06:00:00.000Z"
-      },
-      {
-        "id": "ledger_uuid_2",
-        "type": "WITHDRAWAL",
-        "source": "WITHDRAWAL",
-        "amountKobo": -5000000,
-        "currency": "NGN",
-        "reference": "LEDGER_WITHDRAWAL_wth_uuid_123",
-        "createdAt": "2026-09-04T06:15:00.000Z"
-      }
-    ],
-    "pagination": {
-      "total": 2,
-      "page": 1,
-      "limit": 20,
-      "totalPages": 1
-    }
-  },
-  "error": null
-}
-```
-
-#### 3. Request Balance Withdrawal
-- **Method**: `POST`
-- **Path**: `/api/v1/business/withdrawals`
-- **Auth**: Bearer Token (`Business Owner`)
-- **Request Body**:
-```json
-{
-  "amountKobo": 5000000,
-  "accountNumber": "0123456789",
-  "bankCode": "058",
-  "accountName": "Voxy Gadgets Payout",
-  "idempotencyKey": "wth_key_987654321",
-  "reason": "Bi-weekly owner withdrawal"
-}
-```
-- **Response** (`201 Created`):
-```json
-{
-  "data": {
-    "id": "wth_uuid_123",
-    "businessId": "b16a1d3d-b841-4cea-a183-259f111a3d27",
-    "amountKobo": 5000000,
-    "currency": "NGN",
-    "destinationInfo": {
-      "bankCode": "058",
-      "accountNumber": "0123456789",
-      "accountName": "Voxy Gadgets Payout"
-    },
-    "providerReference": "TRF_mock_1788500644124",
-    "status": "SUCCESS"
-  },
-  "error": null
-}
-```
-
-#### 4. List Withdrawals
-- **Method**: `GET`
-- **Path**: `/api/v1/business/withdrawals?status=SUCCESS&page=1&limit=20`
-- **Auth**: Bearer Token (`Business Owner`)
-
-#### 5. Get Withdrawal by ID
-- **Method**: `GET`
-- **Path**: `/api/v1/business/withdrawals/[id]`
-- **Auth**: Bearer Token (`Business Owner`)
-
----
-
-### 📄 MODULE 9: RECEIPT SYSTEM (`/api/v1/receipts`)
-
-#### 1. Get Receipt by ID
-- **Method**: `GET`
-- **Path**: `/api/v1/receipts/[id]`
-- **Auth**: Optional / Bearer
-
-#### 2. Get Receipt by Order ID
-- **Method**: `GET`
-- **Path**: `/api/v1/receipts/order/[orderId]`
-- **Auth**: Optional / Bearer
-- **Response** (`200 OK`):
-```json
-{
-  "data": {
-    "id": "receipt_uuid_123",
-    "receiptNumber": "REC-20260904-09AD7690",
-    "amountKobo": 9000000,
-    "currency": "NGN",
-    "paymentDate": "2026-09-04T06:00:00.000Z",
-    "receiptData": {
-      "receiptNumber": "REC-20260904-09AD7690",
-      "issuedAt": "2026-09-04T06:00:00.000Z",
-      "business": {
-        "id": "b16a1d3d-b841-4cea-a183-259f111a3d27",
-        "name": "Voxy Gadgets Lagos"
-      },
-      "customer": {
-        "id": "640bd351-cd67-4b22-925c-97e6abbb870e",
-        "name": "Tunde Afolabi"
-      },
-      "order": {
-        "id": "630896e6-3878-41ad-b0c2-f2020cf05e0a",
-        "totalKobo": 9000000,
-        "items": [
-          {
-            "productId": "589334fa-bf9b-4f7e-857f-7091ed7ba579",
-            "productName": "Wireless Noise-Canceling Earbuds",
-            "quantity": 2,
-            "unitPriceKobo": 4500000,
-            "subtotalKobo": 9000000
-          }
-        ]
-      },
-      "payment": {
-        "id": "pay_uuid_123",
-        "reference": "PAY_67a8600ae3c5ccddb9eea62e",
-        "amountKobo": 9000000
-      }
-    }
-  },
-  "error": null
-}
-```
-
-#### 3. Get Receipt by Payment ID
-- **Method**: `GET`
-- **Path**: `/api/v1/receipts/payment/[paymentId]`
-
----
-
-### 📊 MODULE 10: BUSINESS OPERATIONS DASHBOARD (`/api/v1/business`)
-
-#### 1. Dashboard Aggregated Metrics & Overview
-- **Method**: `GET`
-- **Path**: `/api/v1/business/dashboard`
-- **Auth**: Bearer Token (`Business Owner`)
-- **Response** (`200 OK`):
-```json
-{
-  "data": {
-    "businessId": "b16a1d3d-b841-4cea-a183-259f111a3d27",
-    "metrics": {
-      "totalOrders": 12,
-      "paidOrders": 10,
-      "availableBalanceKobo": 4000000,
-      "pendingBalanceKobo": 0,
-      "totalReceivedKobo": 9000000,
-      "totalWithdrawnKobo": 5000000,
-      "formattedAvailableBalance": "NGN 40,000.00",
-      "formattedTotalReceived": "NGN 90,000.00",
-      "formattedTotalWithdrawn": "NGN 50,000.00"
-    },
-    "recentOrders": [...],
-    "recentPayments": [...],
-    "recentLedgerTransactions": [...],
-    "recentAgentActivities": [...],
-    "recentAlerts": [...]
-  },
-  "error": null
-}
-```
-
-#### 2. List AI Agent Activities
-- **Method**: `GET`
-- **Path**: `/api/v1/business/agent-activity?action=PAYMENT_REQUEST&page=1&limit=20`
-- **Auth**: Bearer Token (`Business Owner`)
-
-#### 3. List Audit Logs
-- **Method**: `GET`
-- **Path**: `/api/v1/business/audit-logs?page=1&limit=20`
-- **Auth**: Bearer Token (`Business Owner`)
-
-#### 4. List Business Alerts
-- **Method**: `GET`
-- **Path**: `/api/v1/business/alerts?unreadOnly=true`
-- **Auth**: Bearer Token (`Business Owner`)
-
-#### 5. Mark Alert as Read
-- **Method**: `PATCH`
-- **Path**: `/api/v1/business/alerts/[id]`
-- **Auth**: Bearer Token (`Business Owner`)
-
----
-
-### 🏥 MODULE 11: HEALTH CHECK (`/api/v1/health`)
-
-#### 1. System Health Check
-- **Method**: `GET`
-- **Path**: `/api/v1/health`
-- **Response** (`200 OK`):
-```json
-{
-  "status": "OK",
-  "timestamp": "2026-09-04T10:23:00.000Z"
-}
-```
-
----
-
-## 5. FRONTEND INTEGRATION CODE EXAMPLES
-
-### JavaScript / React / Next.js Checkout & Payment Flow
-
-```javascript
-import PaystackPop from '@paystack/inline-js';
-
-// 1. Create Order
-async function createOrder(businessId, customerId, cartItems) {
-  const response = await fetch('/api/v1/orders', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${localStorage.getItem('token')}`
-    },
-    body: JSON.stringify({
-      businessId,
-      customerId,
-      idempotencyKey: `ord_${Date.now()}`,
-      items: cartItems.map(item => ({ productId: item.id, quantity: item.quantity }))
-    })
-  });
-  
-  const { data, error } = await response.json();
-  if (error) throw new Error(error.message);
-  return data;
-}
-
-// 2. Initialize Payment & Launch Paystack Checkout
-async function startCheckout(orderId, businessId, customerEmail) {
-  const response = await fetch('/api/v1/payments/initialize', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${localStorage.getItem('token')}`
-    },
-    body: JSON.stringify({ orderId, businessId, customerEmail })
-  });
-
-  const { data, error } = await response.json();
-  if (error) throw new Error(error.message);
-
-  // Redirect to Paystack Hosted Checkout page OR launch Inline Popup
-  window.location.href = data.authorizationUrl;
-}
-
-// 3. Verify Payment after Redirect / Webhook
-async function verifyPayment(reference) {
-  const response = await fetch(`/api/v1/payments/verify/${reference}`);
-  const { data, error } = await response.json();
-  if (error) throw new Error(error.message);
-
-  console.log('Payment Verified:', data.payment.status);
-  console.log('Receipt Generated:', data.receipt.receiptNumber);
-}
-```
-
----
-
-## 6. COMPLETE END-TO-END SYSTEM LIFECYCLE SUMMARY
+Recommended order statuses:
 
 ```text
-Customer -> Order -> Initialize Payment -> Paystack Checkout -> Webhook / Verification -> Payment SUCCESS -> Order PAID -> Business Ledger CREDIT -> Balance Updated -> Receipt Created -> Dashboard Metrics Updated -> Business Withdrawal -> Transfer -> Withdrawal SUCCESS/FAILED/REVERSED -> Ledger Reversal & Restoration
+draft
+awaiting_vendor_accept
+awaiting_payment
+paid
+preparing
+ready
+out_for_delivery
+picked_up
+completed
+rejected
+expired
+cancelled
+refund_pending
+refunded
 ```
 
-This backend system is 100% complete, fully tested against PostgreSQL Neon DB, and ready for production deployment.
+Invalid transitions return `409 CONFLICT`.
+
+## Payments
+
+| Method | Path | Auth | Purpose |
+| --- | --- | --- | --- |
+| `POST` | `/api/v1/payments/initialize` | Public/owner | Initialize Paystack checkout for an order |
+| `GET` | `/api/v1/payments/verify/{reference}` | Public/owner | Verify payment reference with Paystack |
+| `POST` | `/api/v1/payments/webhook` | Paystack signature | Receive Paystack webhook events |
+| `GET` | `/api/v1/payments/callback` | None | Paystack browser callback/redirect |
+| `GET` | `/api/v1/payments?status=SUCCESS&page=1&limit=20` | Bearer owner | List payments |
+| `GET` | `/api/v1/payments/{id}` | Bearer owner | Payment details |
+
+Initialize payment request:
+
+```json
+{
+  "orderId": "uuid",
+  "email": "customer@example.com"
+}
+```
+
+Initialize payment response:
+
+```json
+{
+  "data": {
+    "reference": "PAY_67a8600ae3c5ccddb9eea62e",
+    "authorizationUrl": "https://checkout.paystack.com/...",
+    "amountKobo": 500000,
+    "currency": "NGN"
+  },
+  "error": null
+}
+```
+
+Payment rules:
+
+- The agent may request payment, but it must never claim payment succeeded.
+- Only verified Paystack webhook/verify results may mark an order paid.
+- Webhook signature validation uses `x-paystack-signature` and HMAC-SHA512 with the Paystack secret key.
+- Webhook handling is idempotent through stored payment events.
+- The business is notified for fulfilment only after payment is confirmed, unless the business explicitly accepts unpaid orders.
+
+Paystack dashboard URLs:
+
+```text
+Webhook:  https://<backend-domain>/api/v1/payments/webhook
+Callback: https://<backend-domain>/api/v1/payments/callback
+```
+
+## Wallet, ledger, and withdrawals
+
+These endpoints exist in the previous backend contract. Keep them only if Voxy continues with a stored-balance wallet. The recommended V1 direction is Paystack subaccounts/split payments so Voxy does not hold vendor money unnecessarily; that decision must be confirmed before implementing wallet withdrawals.
+
+| Method | Path | Auth | Purpose |
+| --- | --- | --- | --- |
+| `GET` | `/api/v1/business/balance` | Bearer owner | Available and pending balances |
+| `GET` | `/api/v1/business/ledger?type=CREDIT&page=1&limit=20` | Bearer owner | Immutable ledger entries |
+| `POST` | `/api/v1/business/withdrawals` | Bearer owner | Request withdrawal |
+| `GET` | `/api/v1/business/withdrawals?status=SUCCESS&page=1&limit=20` | Bearer owner | List withdrawals |
+| `GET` | `/api/v1/business/withdrawals/{id}` | Bearer owner | Withdrawal details |
+
+Wallet rules if implemented:
+
+- Ledger entries are immutable.
+- Available and pending balances are derived or transactionally maintained.
+- Withdrawals are idempotent.
+- Reversals create compensating ledger entries; they do not edit history.
+
+## Receipts
+
+| Method | Path | Auth | Purpose |
+| --- | --- | --- | --- |
+| `GET` | `/api/v1/receipts/{id}` | Bearer owner/public token | Receipt by ID |
+| `GET` | `/api/v1/receipts/order/{orderId}` | Bearer owner/public token | Receipt by order |
+| `GET` | `/api/v1/receipts/payment/{paymentId}` | Bearer owner | Receipt by payment |
+
+Receipts store a snapshot of items, totals, business, customer, payment date, amount, and currency at payment time.
+
+## Operations dashboard
+
+| Method | Path | Auth | Purpose |
+| --- | --- | --- | --- |
+| `GET` | `/api/v1/business/dashboard` | Bearer owner | Dashboard summary metrics |
+| `GET` | `/api/v1/business/agent-activity?action=PAYMENT_REQUEST&page=1&limit=20` | Bearer owner | Agent activity log |
+| `GET` | `/api/v1/business/audit-logs?page=1&limit=20` | Bearer owner | Audit log |
+| `GET` | `/api/v1/business/alerts?unreadOnly=true` | Bearer owner | Alerts and notifications |
+| `PATCH` | `/api/v1/business/alerts/{id}` | Bearer owner | Mark alert read/unread |
+
+Dashboard metrics should be derived from orders, payments, conversations, customers, and agent activity. Do not expose another business's metrics.
+
+## Channels and webhooks
+
+### Web chat
+
+The public web storefront uses the businesses, products, conversations, orders, and payments endpoints above.
+
+### WhatsApp
+
+Target V1 channel. Provider/BSP choice is still an open decision.
+
+| Method | Path | Auth | Purpose |
+| --- | --- | --- | --- |
+| `GET` | `/api/v1/webhooks/whatsapp` | Provider verify token | Webhook verification challenge |
+| `POST` | `/api/v1/webhooks/whatsapp` | Provider signature | Inbound WhatsApp messages/status events |
+
+Rules:
+
+- Verify provider signatures where supported.
+- Deduplicate inbound messages by provider message ID.
+- Map inbound sender to a business-scoped customer.
+- Send payment links in-chat.
+- Notify the business only after confirmed payment or human escalation.
+
+### Telegram
+
+| Method | Path | Auth | Purpose |
+| --- | --- | --- | --- |
+| `POST` | `/api/v1/webhooks/telegram` | Telegram secret token | Inbound Telegram updates |
+
+Telegram follows the same conversation, order, and payment rules as WhatsApp.
+
+### Voice
+
+Voice notes may come before full voice calls. Full voice calling is not V1 unless explicitly re-scoped.
+
+## Agent tool contract
+
+The LLM is not the source of truth. It translates customer messages into structured tool calls. Go validates every tool call, computes totals, checks inventory, controls order state, and owns payment truth.
+
+Planned internal tools:
+
+| Tool | Purpose |
+| --- | --- |
+| `get_menu` | Fetch available catalog for the business |
+| `check_availability` | Check product availability/stock |
+| `get_product_details` | Fetch one product's approved details |
+| `update_cart` | Add/remove/change cart items |
+| `quote_delivery` | Quote delivery fee and timing |
+| `create_order` | Create confirmed order |
+| `request_payment` | Initialize payment link for an order |
+| `get_order_status` | Fetch current order status |
+| `escalate_to_human` | Hand off to business staff |
+
+Agent safety rules:
+
+- Never invent products, prices, discounts, delivery promises, or policies.
+- Confirm the full order and total before payment.
+- Never claim payment succeeded without backend payment confirmation.
+- Escalate refunds, complaints, anger, ambiguity, or requests for a human.
+
+## End-to-end paid order flow
+
+1. Customer messages the business on WhatsApp, Telegram, or web.
+2. Backend identifies business and customer, then loads conversation state.
+3. Agent reads catalog/availability through tools.
+4. Customer builds cart; backend validates items and quantities.
+5. Backend quotes delivery and total in kobo.
+6. Customer confirms order.
+7. Backend creates order idempotently.
+8. Backend initializes Paystack payment and sends payment link.
+9. Paystack webhook/verify confirms payment idempotently.
+10. Backend marks order paid, creates receipt, records payment event/ledger or split settlement.
+11. Backend notifies business to fulfil.
+12. Business updates order status until completed.
+
+## Environment variables
+
+Backend `.env` should contain names like these. Never commit real secret values.
+
+```env
+DATABASE_URL=
+JWT_SECRET=
+PAYSTACK_SECRET_KEY=
+PAYSTACK_BASE_URL=https://api.paystack.co
+FRONTEND_URL=http://localhost:3000
+WHATSAPP_PROVIDER=
+WHATSAPP_ACCESS_TOKEN=
+WHATSAPP_VERIFY_TOKEN=
+TELEGRAM_BOT_TOKEN=
+TELEGRAM_WEBHOOK_SECRET=
+```
+
+## Open decisions affecting this contract
+
+- Stored-balance wallet versus Paystack subaccounts/split payments only.
+- WhatsApp provider/BSP, markup, and coexistence on the vendor's existing number.
+- Who bears Paystack fees in the pilot offer.
+- Whether staff accounts/roles are required in V1 or owner-only first.
+- Which languages pass evaluation before being advertised.
+- Refund policy when a vendor cannot fulfil a paid order.
+
+## Legacy backend coverage
+
+The previous Next.js backend had 55 API route files. The endpoint tables above cover the core V1 contract. The remaining legacy routes are accounted for here so nothing is silently lost during implementation.
+
+| Legacy route | Go contract decision |
+| --- | --- |
+| `POST /api/assistant/chat` | Replace with conversation message flow plus agent tools; do not expose a separate unscoped assistant endpoint |
+| `POST /api/assistant/tts` | Voice phase; text-to-speech for agent replies |
+| `GET /api/auth/google` | Optional Google OAuth start |
+| `GET /api/auth/google/callback` | Optional Google OAuth callback |
+| `GET /api/notifications` | Covered by alerts/notifications module; expose as `GET /api/v1/business/alerts` for owners |
+| `POST /api/v1/auth/change-password` | Add to auth module |
+| `POST /api/v1/auth/logout` | Add to auth module; revoke/expire session or token where supported |
+| `POST /api/v1/auth/verify-otp` | Add to auth module for OTP verification |
+| `POST /api/v1/conversations/{id}/escalate` | Preferred escalate path; keep `/api/v1/conversations/escalate` only if frontend compatibility requires it |
+| `PATCH /api/v1/products/{id}/availability` | Add to catalog module for sold-out/availability toggle |
+| `POST /api/v1/voice/chat` | Voice phase |
+| `POST /api/v1/voice/sessions` | Voice phase; create voice session |
+| `GET /api/v1/voice/sessions/{id}` | Voice phase; get voice session |
+
+Additional former-backend areas that are internal modules rather than public endpoints are covered in [`../backend/README.md`](../backend/README.md): agent reasoning/tools/grounding, admin engine, anomaly detection, audit, credit guard, system health, sentiment/language detection, typing state, email, Cloudinary uploads, Supabase integration, and observability.
+
+Live database note: Neon also contains subscription and Voxy points data (`SubscriptionPayment`, `VoxyPointTransaction`, business subscription fields, and extra payment fields). Billing implementation must account for those tables before replacing the old backend in production.
+
+## Related documents
+
+- Backend module plan: [`../backend/README.md`](../backend/README.md)
