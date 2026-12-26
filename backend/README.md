@@ -578,12 +578,15 @@ curl http://localhost:8080/health
 Useful commands:
 
 ```bash
-make run
-make build
-make test
-make vet
-make fmt
+go run ./cmd/api
+go build -o bin/voxy-api ./cmd/api
+go test ./...
+go vet ./...
+gofmt -w .
 ```
+
+No Docker and no Makefile in this phase. Run the backend directly with the
+Go tooling until the team explicitly decides otherwise.
 
 ## Open decisions
 
